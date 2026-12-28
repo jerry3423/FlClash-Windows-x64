@@ -1,0 +1,92 @@
+# for jfei study
+name: FlClash Windows x64
+'on':
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-x64.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Enable long paths
+        run: git config --global core.longpaths true
+      - name: Check out FlClash v0.9.7 with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          repository: concord-net/FlClash
+          ref: d488ab617865816df06690b39a98f5a14c9b7f46
+          submodules: recursive
+          persist-credentials: false
+      - name: Add and verify study comments
+        shell: bash
+        run: |
+          for file in lib/main.dart windows/runner/main.cpp tool/package.dart tool/src/package/windows.dart; do
+            sed -i '1i// for jfei study' "$file"
+            test "$(head -n 1 "$file")" = '// for jfei study'
+          done
+          git diff --check
+          git diff -- lib/main.dart windows/runner/main.cpp tool/package.dart tool/src/package/windows.dart > "$RUNNER_TEMP/for-jfei-study.patch"
+      - name: Prepare NASM and LLVM
+        shell: bash
+        run: |
+          choco install nasm --no-progress -y
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: master
+          flutter-version: '3.50.3'
+          cache: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Verify the release CA bundle
+        shell: bash
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" https://curl.se/ca/cacert-2026-09-25.pem
+          echo "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  $bundle" | sha256sum -c -
+      - name: Analyze Dart sources
+        run: flutter analyze --no-fatal-infos
+      - name: Build installer and portable ZIP
+        run: dart tool/package.dart windows --arch amd64 --env stable --tag v0.9.7 -v
+      - name: Check portable executable architecture and hash outputs
+        shell: bash
+        run: |
+          cd dist
+          exe=FlClash-0.9.7-windows-amd64-setup.exe
+          zip=FlClash-0.9.7-windows-amd64-portable.zip
+          test -s "$exe"
+          cp "$RUNNER_TEMP/for-jfei-study.patch" .
+          cp ../LICENSE LICENSE.txt
+          echo "https://github.com/concord-net/FlClash/tree/d488ab617865816df06690b39a98f5a14c9b7f46" > SOURCE.txt
+          python - "$zip" <<'PY'
+          import sys, zipfile, struct
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              if z.testzip() is not None:
+                  raise SystemExit("ZIP integrity check failed")
+              data = z.read("FlClash.exe")
+              offset = struct.unpack_from("<I", data, 60)[0]
+              if data[:2] != b"MZ" or data[offset:offset+6] != b"PE\0\0\x64\x86":
+                  raise SystemExit("Expected an AMD64 Windows executable")
+          PY
+          sha256sum "$exe" "$zip" for-jfei-study.patch LICENSE.txt SOURCE.txt > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-0.9.7-Windows-x64
+          path: |
+            dist/*-windows-amd64-setup.exe
+            dist/*-windows-amd64-portable.zip
+            dist/*.txt
+            dist/for-jfei-study.patch
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
